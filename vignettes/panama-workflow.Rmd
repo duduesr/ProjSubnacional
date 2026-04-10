@@ -1,0 +1,440 @@
+---
+title: "Subnational Population Projections with ProjSubnacional"
+subtitle: "Complete Panama workflow — Provincia -> Distrito -> Corregimiento"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+vignette: >
+  %\VignetteIndexEntry{Subnational Population Projections with ProjSubnacional}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  collapse  = TRUE,
+  comment   = "#>",
+  fig.width = 7,
+  fig.height = 4,
+  warning   = FALSE,
+  message   = FALSE
+)
+library(ProjSubnacional)
+library(dplyr)
+library(ggplot2)
+```
+
+# Introduction
+
+`ProjSubnacional` implements a hierarchy-constrained subnational projection
+workflow. The core idea is:
+
+> **Smaller areas are projected so that their totals always equal the
+> projection of the containing larger area.**
+
+The Panama case study illustrates a three-level hierarchy:
+
+```
+Provincia  -->  Distrito  -->  Corregimiento
+ (major)         (sub)          (sub-sub)
+```
+
+This vignette uses **synthetic data** that mirrors the real Panama structure,
+so it builds without requiring external `.rds` files. The full Panama workflow
+using `data("Panama_Distrito_Census")` is in
+`inst/examples/panama_projection_example.R`.
+
+---
+
+# Synthetic data (Panama-like)
+
+```{r synthetic-data}
+set.seed(42)
+target_years <- 2023:2038
+year1 <- 2010
+year2 <- 2023
+
+# Provincial projections (constraint for districts)
+prov_proj <- data.frame(
+  provincia  = rep(c("Panama", "Colon"), each = length(target_years)),
+  year       = rep(target_years, 2),
+  population = c(
+    round(1500000 * exp(0.015 * (target_years - 2023))),
+    round( 280000 * exp(0.010 * (target_years - 2023)))
+  ),
+  stringsAsFactors = FALSE
+)
+
+# District census counts (2010 and 2023)
+distrito_census <- data.frame(
+  provincia = c("Panama","Panama","Panama","Panama",
+                "Colon","Colon","Colon"),
+  distrito  = c("Panama","San Miguelito","Arraijan","Chorrera",
+                "Colon","Portobelo","Santa Isabel"),
+  pop_2010  = c(430000L,350000L,220000L,160000L, 90000L,15000L, 8000L),
+  pop_2023  = c(520000L,430000L,290000L,210000L,115000L,18000L,10000L),
+  stringsAsFactors = FALSE
+)
+
+# Corregimiento census counts
+corregimiento_census <- data.frame(
+  provincia     = c(rep("Panama",8), rep("Colon",6)),
+  distrito      = c(rep("Panama",4), rep("San Miguelito",4),
+                    rep("Colon",3),  rep("Portobelo",3)),
+  corregimiento = c("Ancon","Betania","Calidonia","Curundu",
+                    "Amelia Denis","Belisario Porras","Jose Domingo","Victoriano",
+                    "Barrio Norte","Barrio Sur","Cristobal",
+                    "Nombre de Dios","Portobelo","Cacique"),
+  pop_2010      = c(35000L,60000L,45000L,40000L,
+                    90000L,80000L,100000L,80000L,
+                    35000L,30000L,25000L,
+                     5000L, 6000L, 4000L),
+  pop_2023      = c(40000L,72000L,55000L,52000L,
+                   110000L,95000L,120000L,105000L,
+                    45000L,38000L,32000L,
+                     6000L, 7000L, 5000L),
+  stringsAsFactors = FALSE
+)
+
+cat("Provinces:", paste(unique(prov_proj$provincia), collapse = ", "), "\n")
+cat("Districts:", nrow(distrito_census), "\n")
+cat("Corregimentos:", nrow(corregimiento_census), "\n")
+```
+
+---
+
+# Step 1 - Temporal alignment (shift census to Jan 1)
+
+The 2010 census was conducted on **2010-05-16**. We shift both census
+populations to **January 1st** using the exponential model.
+
+```{r temporal-shift}
+# Demonstrate shift for one district
+shift_demo <- exponential_model(
+  pop1          = 430000,
+  pop2          = 520000,
+  date1         = "2010-05-16",
+  date2         = "2023-01-01",
+  target_years  = NULL
+)
+
+cat(sprintf(
+  "District 'Panama' shifted to Jan 1:\n  2010: %s -> %s\n  2023: %s -> %s\n",
+  format(430000,                       big.mark = ","),
+  format(round(shift_demo$pop1_shifted),  big.mark = ","),
+  format(520000,                       big.mark = ","),
+  format(round(shift_demo$pop2_shifted),  big.mark = ",")
+))
+
+# Apply shift to all districts
+distrito_census <- distrito_census |>
+  rowwise() |>
+  mutate(
+    .s      = list(exponential_model(
+                pop_2010, pop_2023,
+                "2010-05-16", "2023-01-01",
+                target_years  = NULL)),
+    pop1_j1 = .s$pop1_shifted,
+    pop2_j1 = .s$pop2_shifted
+  ) |>
+  select(-.s) |>
+  ungroup()
+```
+
+---
+
+# Step 2 - Individual growth models
+
+Each model can be applied independently to any area:
+
+```{r growth-models}
+pop1_ex <- sum(distrito_census$pop1_j1[distrito_census$provincia == "Panama"])
+pop2_ex <- sum(distrito_census$pop2_j1[distrito_census$provincia == "Panama"])
+
+exp_proj <- exponential_model(pop1_ex, pop2_ex,
+                               "2010-01-01", "2023-01-01",
+                               target_years)
+lin_proj <- linear_model(pop1_ex, pop2_ex, year1, year2, target_years)
+log_proj <- logistic_model(pop1_ex, pop2_ex, year1, year2, target_years,
+                            k_factor = 2)
+
+ggplot(bind_rows(exp_proj, lin_proj, log_proj),
+       aes(x = year, y = population / 1e6, colour = model)) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2) +
+  labs(title  = "Panama Province -- three growth models",
+       x = "Year", y = "Population (millions)", colour = "Model") +
+  theme_minimal()
+```
+
+---
+
+# Step 3 - Linear correction of district census populations
+
+District sums must equal provincial totals at both census years before
+applying projection methods. A proportional correction factor is applied.
+
+```{r census-correction}
+prov_2010 <- prov_proj |>
+  filter(year == year1) |>
+  select(provincia, prov_2010 = population)
+
+prov_2023 <- prov_proj |>
+  filter(year == year2) |>
+  select(provincia, prov_2023 = population)
+
+dist_sums <- distrito_census |>
+  group_by(provincia) |>
+  summarise(ds_2010 = sum(pop1_j1), ds_2023 = sum(pop2_j1), .groups = "drop")
+
+cf <- dist_sums |>
+  left_join(prov_2010, by = "provincia") |>
+  left_join(prov_2023, by = "provincia") |>
+  mutate(cf_2010 = prov_2010 / ds_2010,
+         cf_2023 = prov_2023 / ds_2023)
+
+distrito_census <- distrito_census |>
+  left_join(cf |> select(provincia, cf_2010, cf_2023), by = "provincia") |>
+  mutate(pop1_corr = pop1_j1 * cf_2010,
+         pop2_corr = pop2_j1 * cf_2023) |>
+  select(-cf_2010, -cf_2023)
+
+# Verify sums match
+verify <- distrito_census |>
+  group_by(provincia) |>
+  summarise(sum_2010 = round(sum(pop1_corr)),
+            sum_2023 = round(sum(pop2_corr)), .groups = "drop") |>
+  left_join(prov_2010, by = "provincia") |>
+  left_join(prov_2023, by = "provincia")
+
+knitr::kable(verify,
+             caption = "District sums vs. provincial totals after correction",
+             format.args = list(big.mark = ","))
+```
+
+---
+
+# Step 4 - District-level projection (all methods, all K variants)
+
+`methods_application()` applies all methods and constrains district totals
+to match the provincial projection in every year.
+
+```{r district-projection}
+# Define logistic bound combinations:
+#   - "absolute": bounds are multipliers of each sub-area's own pop2
+#   - "share"   : bounds are multipliers of each sub-area's population share
+# Both lower and upper limits can be asymmetric (e.g. 0.8 lower, 1.2 upper).
+logistic_cfg <- list(
+  list(lower = 0.0,  upper = 1.5,  bound_type = "absolute"),
+  list(lower = 0.0,  upper = 2.0,  bound_type = "absolute"),
+  list(lower = 0.8,  upper = 1.2,  bound_type = "absolute"),
+  list(lower = 0.75, upper = 1.5,  bound_type = "absolute"),
+  list(lower = 0.0,  upper = 1.5,  bound_type = "share"),
+  list(lower = 0.0,  upper = 2.0,  bound_type = "share"),
+  list(lower = 0.8,  upper = 1.2,  bound_type = "share"),
+  list(lower = 0.75, upper = 1.5,  bound_type = "share")
+)
+
+provincias   <- unique(distrito_census$provincia)
+results_dist <- list()
+
+for (prov in provincias) {
+  sub <- distrito_census |>
+    filter(provincia == prov) |>
+    transmute(area = distrito, pop1 = pop1_corr, pop2 = pop2_corr)
+
+  major <- prov_proj |>
+    filter(provincia == prov) |>
+    select(year, population)
+
+  results_dist[[prov]] <- methods_application(
+    sub_data            = sub,
+    major_proj          = major,
+    year1               = year1,
+    year2               = year2,
+    target_years        = target_years,
+    logistic_bounds     = logistic_cfg,
+    include_exponential = TRUE,
+    include_linear      = TRUE,
+    round_result        = TRUE
+  ) |>
+    mutate(provincia = prov, .before = 1)
+}
+
+proj_dist <- bind_rows(results_dist)
+cat("Models produced:\n")
+cat(paste(" -", unique(proj_dist$model), collapse = "\n"), "\n")
+```
+
+```{r district-plot}
+totals_by_method <- proj_dist |>
+  group_by(provincia, year, model) |>
+  summarise(total = sum(population), .groups = "drop")
+
+ggplot(totals_by_method |> filter(provincia == "Panama"),
+       aes(x = year, y = total / 1e3, colour = model)) +
+  geom_line(linewidth = 0.8) +
+  labs(title  = "Panama Province -- district totals by method",
+       x = "Year", y = "Population (thousands)", colour = "Method") +
+  theme_minimal()
+```
+
+```{r constraint-check}
+# Constraint check: |district_total - provincial_projection| <= 1
+check <- proj_dist |>
+  group_by(provincia, model, year) |>
+  summarise(dist_total = sum(population), .groups = "drop") |>
+  left_join(prov_proj |> rename(prov_total = population),
+            by = c("provincia", "year")) |>
+  mutate(diff = dist_total - prov_total)
+
+stopifnot("District totals must match provincial projections" =
+            all(abs(check$diff) <= 1))
+cat("Constraint check PASSED: all district totals match provincial values.\n")
+```
+
+---
+
+# Step 5 - Corregimiento distribution (Constant Share)
+
+For each **district x method** combination, `constant_share()` distributes
+the district total to corregimientos using the **2023 census proportions**.
+
+```{r corregimento}
+dist_combos  <- distinct(distrito_census, provincia, distrito)
+results_corr <- list()
+
+for (i in seq_len(nrow(dist_combos))) {
+  prov <- dist_combos$provincia[i]
+  dist <- dist_combos$distrito[i]
+
+  corr_base <- corregimiento_census |>
+    filter(provincia == prov, distrito == dist)
+
+  if (nrow(corr_base) == 0) next
+
+  for (mdl in unique(proj_dist$model)) {
+    dist_proj <- proj_dist |>
+      filter(provincia == prov, area == dist, model == mdl) |>
+      arrange(year)
+
+    if (nrow(dist_proj) == 0) next
+
+    # Shares computed from sub_pop directly — no external major_pop_ref needed
+    corr_res <- constant_share(
+      sub_pop        = corr_base$pop_2023,
+      major_pop_proj = dist_proj$population,
+      target_years   = dist_proj$year,
+      sub_names      = corr_base$corregimiento,
+      round_result   = TRUE
+    )
+    corr_res$provincia <- prov
+    corr_res$distrito  <- dist
+    results_corr[[paste(prov, dist, mdl, sep = "|")]] <- corr_res
+  }
+}
+
+proj_corr <- bind_rows(results_corr)
+cat(sprintf("Corregimento projections: %d rows | %d areas | %d methods\n",
+            nrow(proj_corr),
+            length(unique(proj_corr$area)),
+            length(unique(proj_corr$model))))
+```
+
+```{r corr-check}
+check_corr <- proj_corr |>
+  group_by(provincia, distrito, model, year) |>
+  summarise(corr_total = sum(population), .groups = "drop") |>
+  left_join(
+    proj_dist |> rename(distrito = area, dist_total = population),
+    by = c("provincia", "distrito", "model", "year")
+  ) |>
+  mutate(diff = corr_total - dist_total)
+
+stopifnot("Corregimento totals must match district projections" =
+            all(abs(check_corr$diff) <= 1))
+cat("Constraint check PASSED: corregimento totals match district values.\n")
+```
+
+---
+
+# Step 6 - Diagnostics
+
+```{r diagnostic}
+diag <- diagnostic(proj_dist, base_year = year2, verbose = FALSE)
+
+knitr::kable(head(diag$growth_rates, 10),
+             caption = "Annual growth rates by method (first 10 rows)",
+             digits  = 3,
+             format.args = list(big.mark = ","))
+
+knitr::kable(diag$summary,
+             caption = "Cross-method range per year",
+             format.args = list(big.mark = ","))
+```
+
+---
+
+# Step 7 - HTML export (not evaluated in vignette)
+
+```{r export, eval=FALSE}
+# Filterable population tables
+export_pop_html(proj_dist,
+                file     = "panama_distritos.html",
+                title    = "Panama District Projections 2023-2038",
+                subtitle = "All methods | Constrained to provincial totals")
+
+export_pop_html(proj_corr,
+                file     = "panama_corregimentos.html",
+                title    = "Panama Corregimiento Projections 2023-2038",
+                subtitle = "Constant Share per District x Method")
+
+# Diagnostic report with charts
+export_diagnostic_html(proj_dist,
+                        file         = "panama_diagnostic.html",
+                        title        = "Panama Subnational Projection Diagnostics",
+                        base_year    = 2023,
+                        horizon_year = 2038)
+
+# Analysis dashboard — rename columns to match the new interface:
+# area_vars must point to the hierarchy columns; "date" and "method"
+# replace "year" and "model"
+proj_dist_dash <- proj_dist |>
+  dplyr::rename(date = year, method = model,
+                area1 = provincia, area2 = area)
+
+export_pop_analysis(
+  df        = proj_dist_dash,
+  area_vars = c("area1", "area2"),
+  path      = ".",
+  file_name = "panama_analysis_dashboard",
+  title     = "Panama District Projection Dashboard 2023-2038"
+)
+```
+
+---
+
+# Step 8 - Horizon-year summary
+
+```{r horizon-summary}
+horizon_summary <- proj_dist |>
+  filter(year == max(target_years)) |>
+  group_by(model) |>
+  summarise(total = sum(population), .groups = "drop") |>
+  arrange(total)
+
+knitr::kable(horizon_summary,
+             caption = paste("Total projected population in",
+                             max(target_years), "by method"),
+             format.args = list(big.mark = ","))
+```
+
+---
+
+# Session info
+
+```{r session-info}
+sessionInfo()
+```

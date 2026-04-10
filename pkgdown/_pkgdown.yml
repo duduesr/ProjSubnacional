@@ -1,0 +1,73 @@
+# pkgdown/_pkgdown.yml
+# Configuration for the pkgdown documentation website
+
+url: https://youruser.github.io/ProjSubnacional/
+
+template:
+  bootstrap: 5
+  bootswatch: flatly
+
+home:
+  title: "ProjSubnacional — Subnational Population Projections"
+  description: >
+    R package providing hierarchical subnational population projection methods:
+    exponential, linear, logistic, constant share, and share of growth.
+
+navbar:
+  structure:
+    left:  [intro, reference, articles, news]
+    right: [search, github]
+  components:
+    github:
+      icon: fab fa-github
+      href: https://github.com/youruser/ProjSubnacional
+
+reference:
+  - title: "Growth Models"
+    desc: >
+      Area-level mathematical models fitted to two census observations.
+    contents:
+      - exponential_model
+      - linear_model
+      - logistic_model
+
+  - title: "Distributional Methods"
+    desc: >
+      Methods that distribute a major-area total to sub-areas.
+    contents:
+      - constant_share
+      - share_of_growth
+
+  - title: "Batch Application"
+    desc: >
+      Unified function applying all methods with hierarchical constraints.
+    contents:
+      - methods_application
+
+  - title: "Diagnostics & Export"
+    desc: >
+      Tools for evaluating results and exporting to HTML / CSV.
+    contents:
+      - diagnostic
+      - export_pop_html
+      - export_pop_analysis
+      - export_diagnostic_html
+
+  - title: "Built-in Data"
+    desc: >
+      Panama census and projection datasets included with the package.
+    contents:
+      - Panama_Provincias_Proj
+      - Panama_Distrito_Census
+      - Panama_Corregimento_Census
+
+articles:
+  - title: "Workflow"
+    navbar: ~
+    contents:
+      - panama-workflow
+
+news:
+  releases:
+    - text: "v0.1.0"
+      href: https://github.com/youruser/ProjSubnacional/releases/tag/v0.1.0
